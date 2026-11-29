@@ -23,3 +23,17 @@ export function clampFrame(frame, workArea) {
     const minY = workArea.y + STRIP_HEIGHT;
     return {...frame, y: Math.max(frame.y, minY)};
 }
+
+export function matchesAppPatterns(candidates, patterns) {
+    const lowered = candidates.filter(Boolean).map(s => s.toLowerCase());
+    if (lowered.length === 0)
+        return false;
+    for (const raw of patterns) {
+        const p = (raw ?? '').trim().toLowerCase();
+        if (!p)
+            continue;
+        if (lowered.some(c => c.includes(p)))
+            return true;
+    }
+    return false;
+}

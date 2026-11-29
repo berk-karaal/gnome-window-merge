@@ -5,6 +5,7 @@ import Shell from 'gi://Shell';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Group} from './group.js';
+import {matchesAppPatterns} from './layout.js';
 import {TabBar} from './tabBar.js';
 
 const DETACH_OFFSET = 48;
@@ -12,7 +13,9 @@ const DETACH_OFFSET = 48;
 // Change member state without the Shell's window animations, so switching
 // tabs looks like a tab switch rather than a window animation.
 function silently(window, change) {
-    Main.wm.skipNextEffect(window.get_compositor_private());
+    const actor = window.get_compositor_private();
+    if (actor)
+        Main.wm.skipNextEffect(actor);
     change();
 }
 
@@ -50,6 +53,13 @@ export default class WindowMergeExtension extends Extension {
         this._pendingJoins = new Set();
         this._windowCreatedId = global.display.connect('window-created',
             (_d, window) => this._onWindowCreated(window));
+
+        const startupSource = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+            this._pendingJoins?.delete(startupSource);
+            this._autoMergeExisting();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._pendingJoins.add(startupSource);
     }
 
     disable() {
@@ -73,7 +83,17 @@ export default class WindowMergeExtension extends Extension {
     _eligible(window) {
         return window.get_window_type() === Meta.WindowType.NORMAL &&
             !window.is_skip_taskbar() &&
-            !window.is_attached_dialog();
+            !window.is_attached_dialog() &&
+            !window.get_transient_for();
+    }
+
+    _shouldAutoMerge(window) {
+        const patterns = this._settings.get_strv('auto-merge-apps');
+        return matchesAppPatterns([
+            this._appId(window),
+            window.get_wm_class?.(),
+            window.get_wm_class_instance?.(),
+        ], patterns);
     }
 
     _groupOf(window) {
@@ -104,6 +124,8 @@ export default class WindowMergeExtension extends Extension {
         }
 
         const appId = this._appId(focused);
+        if (!appId)
+            return;
         const workspace = focused.get_workspace();
         const windows = global.display.list_all_windows().filter(w =>
             this._eligible(w) && this._appId(w) === appId);
@@ -117,7 +139,7 @@ export default class WindowMergeExtension extends Extension {
         }
         // Focused window first so it is the leftmost tab.
         const ordered = [focused, ...windows.filter(w => w !== focused)];
-        this._create(appId, ordered, focused);
+        this._create(appId, ordered, focused, focused);
         focused.activate(global.get_current_time());
     }
 
@@ -157,18 +179,71 @@ export default class WindowMergeExtension extends Extension {
         });
     }
 
-    _autoJoin(window) {
-        if (!this._eligible(window))
+    _autoMergeExisting() {
+        if (!this._groups)
             return;
-        const group = this._groupFor(this._appId(window));
-        if (!group || group.contains(window))
-            return;
-        if (window.get_workspace() !== group.workspace)
-            window.change_workspace(group.workspace);
-        group.add(window);
+        const byApp = new Map();
+        for (const w of global.display.list_all_windows()) {
+            if (!this._eligible(w) || this._groupOf(w) || !this._shouldAutoMerge(w))
+                continue;
+            const appId = this._appId(w);
+            if (!appId)
+                continue;
+            if (!byApp.has(appId))
+                byApp.set(appId, []);
+            byApp.get(appId).push(w);
+        }
+        const focusedWindow = global.display.focus_window;
+        for (const [appId, windows] of byApp.entries()) {
+            if (windows.length < 2 || this._groupFor(appId))
+                continue;
+            const active = windows.includes(focusedWindow) ? focusedWindow : windows[0];
+            const workspace = active.get_workspace();
+            for (const w of windows) {
+                if (w.get_workspace() !== workspace)
+                    w.change_workspace(workspace);
+            }
+            const ordered = [active, ...windows.filter(w => w !== active)];
+            this._create(appId, ordered, active, active);
+        }
     }
 
-    _create(appId, windows, focused) {
+    _autoJoin(window) {
+        if (!this._groups || !window || !window.get_compositor_private() || !this._eligible(window))
+            return;
+        const appId = this._appId(window);
+        if (!appId)
+            return;
+
+        const group = this._groupFor(appId);
+        if (group) {
+            if (group.contains(window))
+                return;
+            if (window.get_workspace() !== group.workspace)
+                window.change_workspace(group.workspace);
+            group.add(window);
+            return;
+        }
+
+        if (!this._shouldAutoMerge(window))
+            return;
+
+        const others = global.display.list_all_windows().filter(w =>
+            w !== window && this._eligible(w) && this._appId(w) === appId && !this._groupOf(w));
+        if (others.length === 0)
+            return;
+
+        const anchor = others[0];
+        const workspace = anchor.get_workspace();
+        for (const w of [...others, window]) {
+            if (w.get_workspace() !== workspace)
+                w.change_workspace(workspace);
+        }
+        this._create(appId, [...others, window], window, anchor);
+        window.activate(global.get_current_time());
+    }
+
+    _create(appId, windows, focused, anchor = focused) {
         let bar = null;
         const group = new Group(appId, windows, focused, () => {
             if (!bar)
@@ -177,7 +252,7 @@ export default class WindowMergeExtension extends Extension {
                 this._dissolve(group);
             else
                 bar.sync();
-        }, windowEffects);
+        }, windowEffects, anchor);
         bar = new TabBar(group);
         this._groups.set(group, bar);
     }

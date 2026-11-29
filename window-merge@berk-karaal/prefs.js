@@ -15,6 +15,60 @@ export default class WindowMergePreferences extends ExtensionPreferences {
         group.add(new ShortcutRow(settings, 'merge-toggle', 'Merge / ungroup'));
         group.add(new ShortcutRow(settings, 'detach', 'Detach focused tab'));
 
+        const autoMerge = new Adw.PreferencesGroup({
+            title: 'Auto-merge apps',
+            description: 'Automatically merge windows into tabs when a second window opens. Matches app ID or WM class (e.g. jetbrains-idea, code).',
+        });
+        page.add(autoMerge);
+
+        const addRow = new Adw.EntryRow({
+            title: 'Add app pattern',
+            show_apply_button: true,
+        });
+        autoMerge.add(addRow);
+
+        let itemRows = [];
+        const rebuildRows = () => {
+            for (const row of itemRows)
+                autoMerge.remove(row);
+            itemRows = [];
+
+            const apps = settings.get_strv('auto-merge-apps');
+            for (const pattern of apps) {
+                const row = new Adw.ActionRow({title: pattern});
+                const removeBtn = new Gtk.Button({
+                    icon_name: 'user-trash-symbolic',
+                    valign: Gtk.Align.CENTER,
+                    css_classes: ['flat'],
+                    tooltip_text: `Remove ${pattern}`,
+                });
+                removeBtn.connect('clicked', () => {
+                    const next = settings.get_strv('auto-merge-apps').filter(p => p !== pattern);
+                    settings.set_strv('auto-merge-apps', next);
+                });
+                row.add_suffix(removeBtn);
+                autoMerge.add(row);
+                itemRows.push(row);
+            }
+        };
+
+        addRow.connect('apply', () => {
+            const value = addRow.text.trim();
+            if (!value)
+                return;
+            const current = settings.get_strv('auto-merge-apps');
+            if (!current.includes(value))
+                settings.set_strv('auto-merge-apps', [...current, value]);
+            addRow.text = '';
+        });
+
+        const changedId = settings.connect('changed::auto-merge-apps', rebuildRows);
+        window.connect('close-request', () => {
+            settings.disconnect(changedId);
+            return false;
+        });
+        rebuildRows();
+
         const about = new Adw.PreferencesGroup();
         const repo = new Adw.ActionRow({
             title: `GitHub: ${this.metadata.url.replace(/^https?:\/\/github\.com\//, '')}`,
