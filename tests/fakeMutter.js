@@ -2,6 +2,25 @@
 // asynchronous geometry: requests are queued and applied by flush().
 
 export const WORK_AREA = {x: 0, y: 32, width: 1920, height: 1048};
+export const WORK_AREA_2 = {x: 1920, y: 0, width: 1080, height: 1920};
+export const WORK_AREA_3 = {x: 400, y: 1080, width: 1536, height: 928};
+const MONITORS = [WORK_AREA, WORK_AREA_2, WORK_AREA_3];
+
+function monitorForRect(rect) {
+    let best = 0;
+    let bestArea = -1;
+    for (let i = 0; i < MONITORS.length; i++) {
+        const m = MONITORS[i];
+        const ox = Math.max(0, Math.min(rect.x + rect.width, m.x + m.width) - Math.max(rect.x, m.x));
+        const oy = Math.max(0, Math.min(rect.y + rect.height, m.y + m.height) - Math.max(rect.y, m.y));
+        const area = ox * oy;
+        if (area > bestArea) {
+            bestArea = area;
+            best = i;
+        }
+    }
+    return best;
+}
 
 class Emitter {
     constructor() {
@@ -34,12 +53,24 @@ class Emitter {
 export class FakeDisplay extends Emitter {}
 
 export class FakeWindow extends Emitter {
-    constructor(name, rect, {maximized = false, fullscreen = false, workspace = 'ws0'} = {}) {
+    constructor(name, rect, {maximized = false, tiled = null, fullscreen = false, workspace = 'ws0', monitor = 0} = {}) {
         super();
         this.name = name;
-        this.rect = maximized || fullscreen ? {...WORK_AREA} : {...rect};
+        this._monitor = monitor;
+        const wa = MONITORS[monitor];
+        if (maximized || fullscreen) {
+            this.rect = {...wa};
+        } else if (tiled === 'left') {
+            this.rect = {x: wa.x, y: wa.y, width: Math.floor(wa.width / 2), height: wa.height};
+        } else if (tiled === 'right') {
+            const half = Math.floor(wa.width / 2);
+            this.rect = {x: wa.x + half, y: wa.y, width: wa.width - half, height: wa.height};
+        } else {
+            this.rect = {...rect};
+        }
         this._saved = {...rect};
-        this._maximized = maximized;
+        this._maxH = maximized;
+        this._maxV = maximized || Boolean(tiled);
         this._fullscreen = fullscreen;
         this._workspace = workspace;
         this._queue = [];
@@ -48,35 +79,67 @@ export class FakeWindow extends Emitter {
     }
 
     get_frame_rect() { return {...this.rect}; }
-    get_work_area_current_monitor() { return {...WORK_AREA}; }
+    get_monitor() { return this._monitor; }
+    get_work_area_current_monitor() { return {...MONITORS[this._monitor]}; }
+    get_work_area_for_monitor(monitor) { return {...MONITORS[monitor]}; }
     get_workspace() { return this._workspace; }
-    get maximized_horizontally() { return this._maximized; }
-    get maximized_vertically() { return this._maximized; }
-    is_maximized() { return this._maximized; }
+    get maximized_horizontally() { return this._maxH; }
+    get maximized_vertically() { return this._maxV; }
+    is_maximized() { return this._maxH && this._maxV; }
     is_fullscreen() { return this._fullscreen; }
     get_title() { return this.name; }
 
     move_resize_frame(userOp, x, y, width, height) {
         this.requests.push({x, y, width, height});
-        if (this._maximized || this._fullscreen)
-            return; // Mutter's constraints keep the window filling the work area
+        if (this._maxH || this._maxV || this._fullscreen)
+            return; // Mutter's constraints keep the window pinned
+        const wa = MONITORS[this._monitor];
         if (!userOp) {
-            // Mutter keeps non-user placements fully on screen.
-            const right = WORK_AREA.x + WORK_AREA.width;
-            const bottom = WORK_AREA.y + WORK_AREA.height;
-            x = Math.max(WORK_AREA.x, Math.min(x, right - width));
-            y = Math.max(WORK_AREA.y, Math.min(y, bottom - height));
+            const right = wa.x + wa.width;
+            const bottom = wa.y + wa.height;
+            x = Math.max(wa.x, Math.min(x, right - width));
+            y = Math.max(wa.y, Math.min(y, bottom - height));
         }
         this._queue.push({x, y, width, height});
     }
 
-    unmaximize() {
-        if (!this._maximized)
-            return;
-        this._maximized = false;
-        this._queue.push({...this._saved});
+    // Simulate Super+Up (full maximize)
+    maximize() {
+        const wa = MONITORS[this._monitor];
+        this._saved = {...this.rect};
+        this._maxH = true;
+        this._maxV = true;
+        this._queue.push({...wa});
         this.emit('notify::maximized-horizontally');
         this.emit('notify::maximized-vertically');
+    }
+
+    // Simulate Super+Left / Super+Right (async Wayland edge tile)
+    tile(side) {
+        const wa = MONITORS[this._monitor];
+        this._saved = {...this.rect};
+        this._maxH = false;
+        this._maxV = true;
+        const half = Math.floor(wa.width / 2);
+        const rect = side === 'left'
+            ? {x: wa.x, y: wa.y, width: half, height: wa.height}
+            : {x: wa.x + half, y: wa.y, width: wa.width - half, height: wa.height};
+        this._queue.push(rect);
+        this.emit('notify::maximized-vertically');
+    }
+
+    unmaximize() {
+        if (!this._maxH && !this._maxV)
+            return;
+        const wasH = this._maxH;
+        const wasV = this._maxV;
+        this._maxH = false;
+        this._maxV = false;
+        this._queue.push({...this._saved});
+        if (wasH)
+            this.emit('notify::maximized-horizontally');
+        if (wasV)
+            this.emit('notify::maximized-vertically');
     }
 
     unmake_fullscreen() {
@@ -125,6 +188,7 @@ export class FakeWindow extends Emitter {
         this._setRect(rect);
     }
 
+    // Like Mutter: position/size signals fire before meta_window_update_monitor.
     _setRect(next) {
         const prev = this.rect;
         this.rect = {...next};
@@ -132,6 +196,7 @@ export class FakeWindow extends Emitter {
             this.emit('position-changed');
         if (prev.width !== next.width || prev.height !== next.height)
             this.emit('size-changed');
+        this._monitor = monitorForRect(this.rect);
     }
 }
 
