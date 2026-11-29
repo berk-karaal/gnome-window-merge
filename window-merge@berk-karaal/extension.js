@@ -8,11 +8,19 @@ import {Group} from './group.js';
 import {TabBar} from './tabBar.js';
 
 const DETACH_OFFSET = 48;
+const MONITOR_DIRECTIONS = [
+    ['move-to-monitor-up', Meta.DisplayDirection.UP],
+    ['move-to-monitor-down', Meta.DisplayDirection.DOWN],
+    ['move-to-monitor-left', Meta.DisplayDirection.LEFT],
+    ['move-to-monitor-right', Meta.DisplayDirection.RIGHT],
+];
 
 // Change member state without the Shell's window animations, so switching
 // tabs looks like a tab switch rather than a window animation.
 function silently(window, change) {
-    Main.wm.skipNextEffect(window.get_compositor_private());
+    const actor = window.get_compositor_private();
+    if (actor)
+        Main.wm.skipNextEffect(actor);
     change();
 }
 
@@ -26,6 +34,9 @@ const windowEffects = {
             if (window.minimized)
                 window.unminimize();
         });
+    },
+    maximize(window) {
+        silently(window, () => window.maximize());
     },
     unmaximize(window) {
         silently(window, () => window.unmaximize());
@@ -46,6 +57,12 @@ export default class WindowMergeExtension extends Extension {
             Meta.KeyBindingFlags.IGNORE_AUTOREPEAT, modes, () => this._mergeToggle());
         Main.wm.addKeybinding('detach', this._settings,
             Meta.KeyBindingFlags.IGNORE_AUTOREPEAT, modes, () => this._detach());
+        Main.wm.setCustomKeybindingHandler('unmaximize', modes,
+            (_display, window) => this._onUnmaximizeKey(window));
+        for (const [name, dir] of MONITOR_DIRECTIONS) {
+            Main.wm.setCustomKeybindingHandler(name, modes,
+                (display, window) => this._onMoveToMonitorKey(display, window, dir));
+        }
 
         this._pendingJoins = new Set();
         this._windowCreatedId = global.display.connect('window-created',
@@ -59,6 +76,9 @@ export default class WindowMergeExtension extends Extension {
         this._pendingJoins = null;
         Main.wm.removeKeybinding('merge-toggle');
         Main.wm.removeKeybinding('detach');
+        Main.wm.setCustomKeybindingHandler('unmaximize', Shell.ActionMode.NONE, null);
+        for (const [name] of MONITOR_DIRECTIONS)
+            Main.wm.setCustomKeybindingHandler(name, Shell.ActionMode.NONE, null);
         for (const group of [...this._groups.keys()])
             this._dissolve(group);
         this._groups = null;
@@ -73,7 +93,8 @@ export default class WindowMergeExtension extends Extension {
     _eligible(window) {
         return window.get_window_type() === Meta.WindowType.NORMAL &&
             !window.is_skip_taskbar() &&
-            !window.is_attached_dialog();
+            !window.is_attached_dialog() &&
+            !window.get_transient_for();
     }
 
     _groupOf(window) {
@@ -90,6 +111,30 @@ export default class WindowMergeExtension extends Extension {
                 return group;
         }
         return null;
+    }
+
+    _onUnmaximizeKey(window) {
+        const target = window ?? global.display.focus_window;
+        if (!target)
+            return;
+        const group = this._groupOf(target);
+        if (group && group.restore(target))
+            return;
+        target.unmaximize();
+    }
+
+    _onMoveToMonitorKey(display, window, dir) {
+        const target = window ?? display.focus_window;
+        if (!target)
+            return;
+        const current = target.get_monitor();
+        const neighbor = display.get_monitor_neighbor_index(current, dir);
+        if (neighbor < 0 || neighbor === current)
+            return;
+        const group = this._groupOf(target);
+        if (group && group.moveToMonitor(target, target.get_work_area_for_monitor(neighbor)))
+            return;
+        target.move_to_monitor(neighbor);
     }
 
     _mergeToggle() {
