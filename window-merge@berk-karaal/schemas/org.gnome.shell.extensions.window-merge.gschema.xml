@@ -9,5 +9,9 @@
       <default><![CDATA[['<Super><Shift>m']]]></default>
       <summary>Detach the focused tab into a normal window</summary>
     </key>
+    <key name="auto-merge-apps" type="as">
+      <default><![CDATA[[]]]></default>
+      <summary>App ID or WM class patterns to automatically merge when multiple windows open</summary>
+    </key>
   </schema>
 </schemalist>

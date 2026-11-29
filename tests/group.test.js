@@ -18,8 +18,8 @@ const wm = {
     unmaximize: w => w.unmaximize(),
     unfullscreen: w => w.unmake_fullscreen(),
 };
-const makeGroup = (windows, focused = windows[0]) =>
-    new Group('code.desktop', windows, focused, () => {}, wm);
+const makeGroup = (windows, focused = windows[0], anchor = focused) =>
+    new Group('code.desktop', windows, focused, () => {}, wm, anchor);
 
 // 1. Merging shows the focused window at its frame and hides the rest.
 {
@@ -103,6 +103,19 @@ const makeGroup = (windows, focused = windows[0]) =>
     group.destroy();
     check('destroy: all visible', !a.minimized && !c.minimized);
     check('destroy: no handlers left', a.handlerCount() + b.handlerCount() + c.handlerCount() === 0);
+}
+
+// 7. Auto-merge with an anchor keeps the existing window's frame while focusing the new window.
+{
+    const existing = new FakeWindow('existing', R(120, 140, 900, 650));
+    const fresh = new FakeWindow('fresh', R(400, 250, 700, 500));
+    const group = makeGroup([existing, fresh], fresh, existing);
+    flushAll([existing, fresh]);
+    check('anchor merge: keeps anchor frame and focuses new window',
+        group.active === fresh && !fresh.minimized && existing.minimized &&
+        same(fresh.rect, existing.rect) && same(group.frame, existing.rect),
+        JSON.stringify([group.active?.name, fresh.rect, group.frame, existing.rect]));
+    group.destroy();
 }
 
 if (failed) { print(`${failed} failed`); imports.system.exit(1); }

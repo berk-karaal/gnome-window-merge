@@ -13,19 +13,19 @@ function sameRect(a, b) {
 // Only the active member is visible; the others stay minimized until their
 // tab is activated, so nothing has to follow the active window's geometry.
 export class Group {
-    constructor(appId, windows, focused, onChange, wm) {
+    constructor(appId, windows, focused, onChange, wm, anchor = focused) {
         this.appId = appId;
         this.windows = [];
         this.active = focused;
-        this.workspace = focused.get_workspace();
+        this.workspace = anchor.get_workspace();
         this._onChange = onChange;
         this._wm = wm;
         this._signals = [];
         this._hidden = new Set(); // members minimized by the group
 
-        this.frame = isMaximized(focused) || focused.is_fullscreen()
-            ? fillRect(focused.get_work_area_current_monitor())
-            : this._frameFor(focused);
+        this.frame = isMaximized(anchor) || anchor.is_fullscreen()
+            ? fillRect(anchor.get_work_area_current_monitor())
+            : this._frameFor(anchor);
         for (const w of windows)
             this._attach(w);
         this._show(focused);
